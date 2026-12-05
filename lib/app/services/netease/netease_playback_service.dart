@@ -95,6 +95,7 @@ class NetEasePlaybackService {
         final unblocked = await UnblockSourceService.instance.resolve(
           platform: 'wy',
           songId: '$neteaseId',
+          name: _titleHints[neteaseId],
           noCopyright: info?.noCopyright ?? false,
         );
         if (unblocked != null) {

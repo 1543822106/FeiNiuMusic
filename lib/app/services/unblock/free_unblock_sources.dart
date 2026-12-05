@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -136,10 +137,21 @@ class FreeUnblockSources {
     return candidate.contains(target) || target.contains(candidate);
   }
 
-  static Future<String?> _get(String url, {String? userAgent}) async {
+  static Future<String?> _get(
+    String url, {
+    String? userAgent,
+    Duration? cap,
+  }) async {
+    final cancel = CancelToken();
+    final timer = cap == null
+        ? null
+        : Timer(cap, () {
+            if (!cancel.isCancelled) cancel.cancel();
+          });
     try {
       final response = await _dio.get<String>(
         url,
+        cancelToken: cancel,
         options: userAgent == null
             ? null
             : Options(headers: {'User-Agent': userAgent}),
@@ -149,6 +161,8 @@ class FreeUnblockSources {
       return (body == null || body.isEmpty) ? null : body;
     } on DioException {
       return null;
+    } finally {
+      timer?.cancel();
     }
   }
 
@@ -258,6 +272,142 @@ class FreeUnblockSources {
     debugPrint(
       '[Unblock] GD wy/$neteaseId 要 ${requested}k → 实得 ${br}k，$sizeText',
     );
+    return _https(url);
+  }
+
+  /// 这四家是聚合脚本里实测又快又稳、App 原先没有的直链。单次最多 3 秒，
+  /// 挂了就交给后面的脚本和按歌名搜索，不把切歌拖进超时。
+  static const Duration _fastCap = Duration(seconds: 3);
+
+  static String _haitangLevel(String? quality) {
+    switch ((quality ?? '').trim().toLowerCase()) {
+      case '128k':
+      case 'standard':
+        return 'standard';
+      case 'flac':
+      case 'flac24bit':
+      case 'hires':
+      case 'lossless':
+      case 'master':
+        return 'lossless';
+      default:
+        return 'exhigh';
+    }
+  }
+
+  /// 海棠网易：按网易歌曲 id 取整曲。歌名对不上就丢掉，避免串歌。
+  static Future<String?> haitangNetease(
+    int neteaseId, {
+    String? quality,
+    String? name,
+  }) async {
+    final level = _haitangLevel(quality);
+    final body = await _get(
+      'https://musicapi.haitangw.net/music/wy_song_kw.php'
+      '?id=$neteaseId&type=json&level=$level',
+      cap: _fastCap,
+    );
+    return parseHaitangUrl(body, name: name);
+  }
+
+  /// 海棠酷狗：按 hash 取。这一家大约四成会回 url=None，失败再打一次。
+  static Future<String?> haitangKugou(
+    String hash, {
+    String? quality,
+    String? name,
+  }) async {
+    if (hash.trim().isEmpty) return null;
+    final level = _haitangLevel(quality);
+    final url =
+        'https://musicapi.haitangw.net/music/kg_song_kw.php'
+        '?id=${Uri.encodeQueryComponent(hash)}&type=json&level=$level';
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final hit = parseHaitangUrl(await _get(url, cap: _fastCap), name: name);
+      if (hit != null) return hit;
+    }
+    return null;
+  }
+
+  /// 巡回寺：按 QQ songmid 取。只认 music_url，页面链接不算。
+  static Future<String?> xunhuisiQQ(String mid) async {
+    if (mid.trim().isEmpty) return null;
+    final body = await _get(
+      'https://api.xunhuisi.store/API/QQMusic/Song.php'
+      '?mid=${Uri.encodeQueryComponent(mid)}&type=json',
+      cap: _fastCap,
+    );
+    return parseXunhuisiUrl(body);
+  }
+
+  /// 溯音咪咕：按歌名搜。歌手对不上就用「歌名 歌手」再搜一次。
+  static Future<String?> oiapiMigu({String? name, String? singer}) async {
+    final song = (name ?? '').trim();
+    if (song.isEmpty) return null;
+    final first = parseOiapiUrl(
+      await _get(
+        'https://oiapi.net/api/MiGu_Music'
+        '?msg=${Uri.encodeQueryComponent(song)}&n=1&type=json',
+        cap: _fastCap,
+      ),
+      singer: singer,
+    );
+    if (first != null) return first;
+    final who = (singer ?? '').trim();
+    if (who.isEmpty) return null;
+    return parseOiapiUrl(
+      await _get(
+        'https://oiapi.net/api/MiGu_Music'
+        '?msg=${Uri.encodeQueryComponent('$song $who')}&n=1&type=json',
+        cap: _fastCap,
+      ),
+    );
+  }
+
+  @visibleForTesting
+  static String? parseHaitangUrl(String? body, {String? name}) {
+    final json = _json(body);
+    if (json == null) return null;
+    final code = json['code'];
+    if (code != 200 && code != '200') return null;
+    final data = json['data'];
+    if (data is! Map) return null;
+    final url = data['url'];
+    if (url is! String || url == 'None' || !url.startsWith('http')) return null;
+    final got = '${data['name'] ?? ''}';
+    if (name != null &&
+        name.isNotEmpty &&
+        got.isNotEmpty &&
+        _normTitle(name) != _normTitle(got)) {
+      return null;
+    }
+    return _https(url);
+  }
+
+  @visibleForTesting
+  static String? parseXunhuisiUrl(String? body) {
+    final json = _json(body);
+    final music = json?['music_url'];
+    if (music is! String) return null;
+    final trimmed = music.trim();
+    if (!trimmed.startsWith('http')) return null;
+    if (trimmed.contains('y.qq.com')) return null;
+    return _https(trimmed);
+  }
+
+  @visibleForTesting
+  static String? parseOiapiUrl(String? body, {String? singer}) {
+    final json = _json(body);
+    final data = json?['data'];
+    if (data is! Map) return null;
+    final gotRaw = data['singer'] ?? data['artist'];
+    final got = gotRaw is List ? gotRaw.join(' ') : '${gotRaw ?? ''}';
+    if (singer != null && singer.isNotEmpty && got.isNotEmpty && got != 'null') {
+      final a = _normArtist(singer);
+      final b = _normArtist(got);
+      if (a.isNotEmpty && b.isNotEmpty && !_artistMatch(a, b)) return null;
+    }
+    final url = data['url'];
+    if (url is! String || !url.startsWith('http')) return null;
     return _https(url);
   }
 

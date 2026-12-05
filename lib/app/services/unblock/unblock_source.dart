@@ -377,6 +377,17 @@ class UnblockSourceService {
     final cfg = config.value;
 
     if (noCopyright && platform == 'wy') {
+      final direct = await _builtinUrl(
+        platform: platform,
+        songId: songId,
+        name: name,
+        singer: singer,
+      );
+      if (direct != null) {
+        _lastSourceLabel = _builtinLabel(platform);
+        debugPrint('[Unblock] 内置命中 $platform/$songId（$_lastSourceLabel）');
+        return direct;
+      }
       debugPrint('[Unblock] wy/$songId 网易无版权（下架），直接按歌名搜');
       return _resolveByKeyword(
         cfg,
@@ -431,9 +442,30 @@ class UnblockSourceService {
         ? FreeUnblockSources.gdStudio(gdNeteaseId, quality: effectiveQuality)
         : Future.value(null);
 
+    Future<String?> tryBuiltin() => _builtinUrl(
+      platform: platform,
+      songId: songId,
+      name: name,
+      singer: singer,
+    );
+
+    // 后台预取、以及没开「优先脚本」时，先走这四条按 id / 歌名的直链。
+    // 它们不进 JS 引擎，命中了就不用再排队等脚本。
+    if (background || !preferLxEnabled.value) {
+      final direct = await tryBuiltin();
+      if (direct != null) {
+        _lastSourceLabel = _builtinLabel(platform);
+        debugPrint('[Unblock] 内置命中 $platform/$songId（$_lastSourceLabel）');
+        return direct;
+      }
+    }
+
     if (!background) {
       final candidates = <(String, Future<String?>)>[];
       if (lxEnabled) candidates.add(('脚本', guardNull(() => tryLx(false))));
+      if (preferLxEnabled.value) {
+        candidates.add((_builtinLabel(platform), guardNull(tryBuiltin)));
+      }
       if (gdNeteaseId != null) candidates.add(('GD', guardNull(tryGd)));
       if (ikunAvailable) candidates.add(('爱酷', guardNull(tryIkun)));
       final (url, label) = await firstLabeled(candidates);
@@ -484,6 +516,52 @@ class UnblockSourceService {
       }
     }
     return null;
+  }
+
+  /// 聚合脚本里收进来的四条直链：网易/酷狗走海棠，QQ 走巡回寺，咪咕走溯音。
+  String _builtinLabel(String platform) {
+    switch (platform) {
+      case 'tx':
+        return '巡回寺';
+      case 'mg':
+        return '溯音';
+      case 'wy':
+      case 'kg':
+        return '海棠';
+      default:
+        return '直连';
+    }
+  }
+
+  Future<String?> _builtinUrl({
+    required String platform,
+    required String songId,
+    String? name,
+    String? singer,
+  }) async {
+    if (!freeFallbackActive) return null;
+    switch (platform) {
+      case 'wy':
+        final id = int.tryParse(songId);
+        if (id == null) return null;
+        return FreeUnblockSources.haitangNetease(
+          id,
+          quality: effectiveQuality,
+          name: name,
+        );
+      case 'tx':
+        return FreeUnblockSources.xunhuisiQQ(songId);
+      case 'kg':
+        return FreeUnblockSources.haitangKugou(
+          songId,
+          quality: effectiveQuality,
+          name: name,
+        );
+      case 'mg':
+        return FreeUnblockSources.oiapiMigu(name: name, singer: singer);
+      default:
+        return null;
+    }
   }
 
   /// 跑一个可能抛异常的取址，异常一律折成 null，不拖垮竞速池。

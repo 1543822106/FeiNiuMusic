@@ -33,6 +33,7 @@ import '../search/search_page.dart';
 import '../search/source_search_page.dart';
 import '../songs/song_detail_sheet.dart';
 import '../songs/songs_page.dart';
+import 'home_source_switcher.dart';
 import 'source_feed_page.dart';
 import 'source_playlists_page.dart';
 import 'widgets/home_hero_banner.dart';
@@ -1417,7 +1418,7 @@ class _HomePageState extends State<HomePage>
         // 播放控制入口），这里打开，交给桌面外壳统一渲染。
         showMiniPlayer: isDesktop,
         appBar: AppTopBar(
-          title: '首页',
+          titleWidget: const HomeSourceSwitcher(),
           showBackButton: false,
           centerTitle: false,
           isRefreshing: _isRefreshing.value,
@@ -1427,13 +1428,6 @@ class _HomePageState extends State<HomePage>
                   icon: const Icon(Icons.menu_rounded),
                   onPressed: () => _scaffoldKey.currentState?.openDrawer(),
                 ),
-          actions: [
-            IconButton(
-              tooltip: '搜索',
-              icon: const Icon(Icons.search_rounded),
-              onPressed: _openSearch,
-            ),
-          ],
           backgroundColor: Colors.transparent,
           elevation: 0,
         ),
