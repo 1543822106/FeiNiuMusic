@@ -113,27 +113,15 @@ class QQPlaybackService {
   Future<String?> _resolveStreamUrl(String mid, {String? mediaMid}) async {
     try {
       final hint = _matchHints[mid];
-      final (url, label) = await UnblockSourceService.firstLabeled([
-        (
-          '官方',
-          UnblockSourceService.guardNull(
-            () => _verifiedOfficialUrl(mid, mediaMid),
-          ),
-        ),
-        (
-          '第三方',
-          UnblockSourceService.guardNull(
-            () => UnblockSourceService.instance.resolve(
-              platform: 'tx',
-              songId: mid,
-              keyword: hint?.$1,
-              durationMs: hint?.$2 ?? 0,
-              name: _nameHints[mid]?.$1,
-              singer: _nameHints[mid]?.$2,
-            ),
-          ),
-        ),
-      ]);
+      final (url, label) = await UnblockSourceService.instance.resolveLabeled(
+        platform: 'tx',
+        songId: mid,
+        keyword: hint?.$1,
+        durationMs: hint?.$2 ?? 0,
+        name: _nameHints[mid]?.$1,
+        singer: _nameHints[mid]?.$2,
+        ownFetch: () => _verifiedOfficialUrl(mid, mediaMid),
+      );
       if (url == null) {
         _unresolvable.add(mid);
         return null;

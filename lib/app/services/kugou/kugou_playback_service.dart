@@ -157,33 +157,21 @@ class KugouPlaybackService {
       final officialUseful =
           KugouAuth.instance.hasDfid &&
           !(meta?.isVip == true && !KugouAuth.instance.isVip);
-      final candidates = <(String, Future<String?>)>[];
-      if (officialUseful) {
-        candidates.add((
-          '官方',
-          UnblockSourceService.guardNull(
-            () => KugouApiClient.instance.songUrl(
-              hash,
-              albumId: meta?.albumId,
-              albumAudioId: meta?.albumAudioId,
-            ),
-          ),
-        ));
-      }
-      candidates.add((
-        '第三方',
-        UnblockSourceService.guardNull(
-          () => UnblockSourceService.instance.resolve(
-            platform: 'kg',
-            songId: hash,
-            keyword: meta?.keyword,
-            durationMs: meta?.durationMs ?? 0,
-            name: meta?.name,
-            singer: meta?.singer,
-          ),
-        ),
-      ));
-      final (url, label) = await UnblockSourceService.firstLabeled(candidates);
+      final (url, label) = await UnblockSourceService.instance.resolveLabeled(
+        platform: 'kg',
+        songId: hash,
+        keyword: meta?.keyword,
+        durationMs: meta?.durationMs ?? 0,
+        name: meta?.name,
+        singer: meta?.singer,
+        ownFetch: officialUseful
+            ? () => KugouApiClient.instance.songUrl(
+                hash,
+                albumId: meta?.albumId,
+                albumAudioId: meta?.albumAudioId,
+              )
+            : null,
+      );
       if (url == null) {
         if (!UnblockSourceService.instance.isRateLimited) {
           _unresolvable.add(hash);

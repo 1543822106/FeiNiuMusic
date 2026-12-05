@@ -353,6 +353,32 @@ class UnblockSourceService {
     } catch (_) {}
   }
 
+  /// 和 [resolve] 一样，多带回命中的那一家名字，给播放日志用。
+  Future<(String?, String)> resolveLabeled({
+    required String platform,
+    required String songId,
+    String? keyword,
+    int durationMs = 0,
+    String? name,
+    String? singer,
+    bool noCopyright = false,
+    Future<String?> Function()? ownFetch,
+    String ownLabel = '官方',
+  }) async {
+    final url = await resolve(
+      platform: platform,
+      songId: songId,
+      keyword: keyword,
+      durationMs: durationMs,
+      name: name,
+      singer: singer,
+      noCopyright: noCopyright,
+      ownFetch: ownFetch,
+      ownLabel: ownLabel,
+    );
+    return (url, url == null ? '' : (_lastSourceLabel ?? ''));
+  }
+
   /// 取歌曲播放地址。
   ///
   /// [platform] 用平台代号（`wy` / `tx` / `kg`）。拿不到返回 null，调用方
@@ -372,33 +398,11 @@ class UnblockSourceService {
     String? name,
     String? singer,
     bool noCopyright = false,
+    Future<String?> Function()? ownFetch,
+    String ownLabel = '官方',
   }) async {
     await load();
     final cfg = config.value;
-
-    if (noCopyright && platform == 'wy') {
-      final direct = await _builtinUrl(
-        platform: platform,
-        songId: songId,
-        name: name,
-        singer: singer,
-      );
-      if (direct != null) {
-        _lastSourceLabel = _builtinLabel(platform);
-        debugPrint('[Unblock] 内置命中 $platform/$songId（$_lastSourceLabel）');
-        return direct;
-      }
-      debugPrint('[Unblock] wy/$songId 网易无版权（下架），直接按歌名搜');
-      return _resolveByKeyword(
-        cfg,
-        keyword,
-        durationMs,
-        platform: platform,
-        background: isBackground,
-        name: name,
-        singer: singer,
-      );
-    }
 
     final background = isBackground;
     final hostCovers = platform == 'wy' && freeFallbackActive
@@ -409,18 +413,19 @@ class UnblockSourceService {
         _rateLimitedUntil != null &&
         DateTime.now().isBefore(_rateLimitedUntil!);
 
-    /// 聆澜是付费但**额度有限**（单日 1000 次，内置两把密钥轮着用），所以它
-    /// 不参与竞速、也不参与歌单预筛，只在别的源全都拿不到时兜底一次。
-    final paidAvailable = cfg.enabled && !rateLimited;
+    /// 聆澜一天 1000 次。只在单首起播的兜底里出现，歌单预取不叫它。
+    final lianlanOk =
+        !background &&
+        cfg.enabled &&
+        !rateLimited &&
+        cfg.apiKeys.isNotEmpty;
 
-    /// ikun 是卡密制、额度宽松，不受聆澜的限流冷却影响。
+    /// ikun 没有日额度，但每秒不能打到 6 次。取址前排队，最多 5 次/秒。
     final ikunAvailable = cfg.enabled && cfg.ikunKey.isNotEmpty;
     final gdNeteaseId = platform == 'wy' && freeFallbackActive
         ? int.tryParse(songId)
         : null;
-    final lxEnabled =
-        preferLxEnabled.value &&
-        LxSourceManager.instance.hasEnabledFor(platform);
+    final lxEnabled = LxSourceManager.instance.hasEnabledFor(platform);
 
     Future<String?> tryLx(bool bg) => LxSourceManager.instance.resolve(
       platform: platform,
@@ -442,80 +447,130 @@ class UnblockSourceService {
         ? FreeUnblockSources.gdStudio(gdNeteaseId, quality: effectiveQuality)
         : Future.value(null);
 
-    Future<String?> tryBuiltin() => _builtinUrl(
-      platform: platform,
-      songId: songId,
-      name: name,
-      singer: singer,
-    );
-
-    // 后台预取、以及没开「优先脚本」时，先走这四条按 id / 歌名的直链。
-    // 它们不进 JS 引擎，命中了就不用再排队等脚本。
-    if (background || !preferLxEnabled.value) {
-      final direct = await tryBuiltin();
-      if (direct != null) {
-        _lastSourceLabel = _builtinLabel(platform);
-        debugPrint('[Unblock] 内置命中 $platform/$songId（$_lastSourceLabel）');
-        return direct;
-      }
+    // 自家先走，最多领先 1.2 秒。超时或失败后，其它源一起跑，谁先拿到用谁。
+    final own = <(String, Future<String?>)>[];
+    if (ownFetch != null) {
+      own.add((ownLabel, guardNull(ownFetch)));
     }
-
-    if (!background) {
-      final candidates = <(String, Future<String?>)>[];
-      if (lxEnabled) candidates.add(('脚本', guardNull(() => tryLx(false))));
-      if (preferLxEnabled.value) {
-        candidates.add((_builtinLabel(platform), guardNull(tryBuiltin)));
-      }
-      if (gdNeteaseId != null) candidates.add(('GD', guardNull(tryGd)));
-      if (ikunAvailable) candidates.add(('爱酷', guardNull(tryIkun)));
-      final (url, label) = await firstLabeled(candidates);
-      _lastSourceLabel = label.isEmpty ? null : label;
-      if (url != null) {
-        debugPrint('[Unblock] 竞速命中 $platform/$songId（$label）');
-        return url;
-      }
-    } else {
-      if (lxEnabled) {
-        final lxUrl = await tryLx(true);
-        if (lxUrl != null) {
-          _lastSourceLabel = '脚本';
-          return lxUrl;
+    if (freeFallbackActive && platform != 'kw') {
+      own.add((
+        _builtinLabel(platform),
+        guardNull(
+          () => _builtinUrl(
+            platform: platform,
+            songId: songId,
+            name: name,
+            singer: singer,
+          ),
+        ),
+      ));
+      if (gdNeteaseId != null) own.add(('GD', guardNull(tryGd)));
+    }
+    final fallback = <(String, Future<String?>)>[];
+    if (freeFallbackActive) {
+      final query = (keyword ?? '').trim();
+      if (query.isNotEmpty) {
+        if (platform != 'kg') {
+          fallback.add((
+            '酷狗',
+            guardNull(
+              () => FreeUnblockSources.kugouByKeyword(
+                query,
+                name,
+                durationMs,
+                singer: singer,
+              ),
+            ),
+          ));
+        }
+        if (platform != 'kw') {
+          fallback.add((
+            '酷我',
+            guardNull(
+              () => FreeUnblockSources.kuwoByKeyword(
+                query,
+                name,
+                durationMs,
+                effectiveQuality,
+                singer: singer,
+              ),
+            ),
+          ));
+        }
+        if (platform != 'mg') {
+          fallback.add((
+            '溯音',
+            guardNull(
+              () => FreeUnblockSources.oiapiMigu(
+                name: (name == null || name.isEmpty) ? query : name,
+                singer: singer,
+              ),
+            ),
+          ));
+        }
+        if (platform != 'tx') {
+          fallback.add((
+            '巡回寺',
+            guardNull(
+              () => _qqByKeyword(query, durationMs, background: background),
+            ),
+          ));
         }
       }
-      if (ikunAvailable) {
-        final ikun = await tryIkun();
-        if (ikun != null) {
-          _lastSourceLabel = '爱酷';
-          return ikun;
-        }
-      }
     }
-
-    final kwUrl = await _resolveByKeyword(
-      cfg,
-      keyword,
-      durationMs,
-      platform: platform,
-      background: background,
-      name: name,
-      singer: singer,
-    );
-    if (kwUrl != null) {
-      _lastSourceLabel = '免费源';
-      return kwUrl;
+    if (lxEnabled) {
+      fallback.add(('脚本', guardNull(() => tryLx(background))));
     }
+    if (ikunAvailable) fallback.add(('爱酷', guardNull(tryIkun)));
+    if (lianlanOk) fallback.add(('聆澜', guardNull(tryLianlan)));
 
-    // 聆澜兜底：前面（脚本 / GD / ikun / 免费源）全都没拿到才走这一跳。
-    // 歌单预筛不算 —— 一张 54 首的歌单会把它一天的 1000 次额度烧掉。
-    if (!background && paidAvailable && cfg.apiKeys.isNotEmpty) {
-      debugPrint('[Unblock] 其余音源都没结果，走聆澜兜底 $platform/$songId');
-      final lianlan = await tryLianlan();
-      if (lianlan != null) {
-        _lastSourceLabel = '聆澜';
-        return lianlan;
-      }
+    final (url, label) = await _preferOwn(own, fallback);
+    if (url != null) {
+      _lastSourceLabel = label;
+      debugPrint('[Unblock] 命中 $platform/$songId（$label）');
+      return url;
     }
     return null;
+  }
+
+  /// 自家这组先跑。有地址就直接用，失败了立刻放开兜底。
+  /// 1.2 秒还挂着，兜底开始和它一起抢，谁先拿到用谁。
+  static const Duration _ownHeadStart = Duration(milliseconds: 1200);
+
+  Future<(String?, String)> _preferOwn(
+    List<(String, Future<String?>)> own,
+    List<(String, Future<String?>)> fallback,
+  ) async {
+    if (own.isEmpty) return firstLabeled(fallback);
+    var ownDone = false;
+    (String?, String)? ownResult;
+    final tracked = firstLabeled(own).then((result) {
+      ownDone = true;
+      ownResult = result;
+      return result;
+    });
+    await Future.any<void>([
+      tracked.then((_) {}),
+      Future<void>.delayed(_ownHeadStart),
+    ]);
+    if (ownResult?.$1 != null) return ownResult!;
+    if (fallback.isEmpty) return ownDone ? ownResult! : tracked;
+    if (ownDone) return firstLabeled(fallback);
+    final others = firstLabeled(fallback);
+    final winner = Completer<(String?, String)>();
+    tracked.then((result) {
+      if (!winner.isCompleted && result.$1 != null) winner.complete(result);
+    });
+    others.then((result) {
+      if (!winner.isCompleted && result.$1 != null) winner.complete(result);
+    });
+    Future.wait<void>([
+      tracked.then((_) {}),
+      others.then((_) {}),
+    ]).then((_) {
+      if (!winner.isCompleted) winner.complete((null, ''));
+    });
+    return winner.future;
   }
 
   /// 聚合脚本里收进来的四条直链：网易/酷狗走海棠，QQ 走巡回寺，咪咕走溯音。
@@ -700,6 +755,7 @@ class UnblockSourceService {
     if (apiKey.isEmpty || _ikunDisabled) return null;
     // ① 卡密校验（同一张卡只验一次，结果记住）
     if (!await _ikunCheckAuth(apiKey)) return null;
+    await _acquireIkunSlot();
     try {
       final response = await _dio.post<String>(
         UnblockSourceConfig.ikunEndpoint,
@@ -744,6 +800,31 @@ class UnblockSourceService {
 
   /// 已经验过的卡密，避免每首歌都打一次 checkAuth。
   String _ikunVerified = '';
+
+  /// 爱酷每秒最多 5 次（第 6 次会撞限流）。排队发车，不并发冲出去。
+  static const int _ikunMaxPerSecond = 5;
+  final List<DateTime> _ikunSentAt = [];
+  Future<void> _ikunChain = Future<void>.value();
+
+  Future<void> _acquireIkunSlot() {
+    final run = _ikunChain.then((_) async {
+      while (true) {
+        final now = DateTime.now();
+        _ikunSentAt.removeWhere(
+          (at) => now.difference(at) >= const Duration(seconds: 1),
+        );
+        if (_ikunSentAt.length < _ikunMaxPerSecond) {
+          _ikunSentAt.add(now);
+          return;
+        }
+        final wait =
+            const Duration(seconds: 1) - now.difference(_ikunSentAt.first);
+        await Future<void>.delayed(wait.isNegative ? Duration.zero : wait);
+      }
+    });
+    _ikunChain = run.then((_) {}, onError: (_) {});
+    return run;
+  }
 
   /// 卡密被判定无效 / 接口停用后，本次会话不再试它。
   bool _ikunDisabled = false;
@@ -801,33 +882,6 @@ class UnblockSourceService {
     }
   }
 
-  /// 按「歌名 歌手」去别家找：酷狗 → 酷我 → QQ。
-  Future<String?> _resolveByKeyword(
-    UnblockSourceConfig cfg,
-    String? keyword,
-    int durationMs, {
-    required String platform,
-    required bool background,
-    String? name,
-    String? singer,
-  }) async {
-    if (!freeFallbackActive) return null;
-    final query = keyword ?? '';
-    // 没有歌名就真没得查了（GD 那条按 id 的路在上面已经走完）。
-    if (query.trim().isEmpty) return null;
-    final url = await FreeUnblockSources.resolve(
-      keyword: query,
-      name: name,
-      singer: singer,
-      durationMs: durationMs,
-      quality: effectiveQuality,
-    );
-    if (url != null) return url;
-    // 本来就是 QQ 的歌，按 id 已经问过了，不再搜一遍自己。
-    if (platform == 'tx') return null;
-    return _qqByKeyword(query, durationMs, background: background);
-  }
-
   /// 从 QQ 搜索结果里挑「就是这首」的那条，挑不到返回 null（宁可放弃不播错）。
   ///
   /// 歌名（去掉「(国语)」「(Live)」这类括号注记）必须出现在关键词里，有时长
@@ -871,7 +925,12 @@ class UnblockSourceService {
       final songs = await QQApiClient.instance.searchSongs(keyword, limit: 5);
       final match = pickQQMatch(songs, keyword, durationMs);
       if (match == null) return null;
-      // 音质跟设置走，同上。这里不在 resolve() 作用域里，直接读 config。
+      final direct = await FreeUnblockSources.xunhuisiQQ(match.mid);
+      if (direct != null) {
+        debugPrint('[Unblock] QQ 按歌名命中 $keyword → 巡回寺/${match.mid}');
+        return direct;
+      }
+      if (!LxSourceManager.instance.hasEnabledFor('tx')) return null;
       final url = await LxSourceManager.instance.resolve(
         platform: 'tx',
         songId: match.mid,

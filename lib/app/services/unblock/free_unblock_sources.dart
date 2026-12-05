@@ -49,12 +49,17 @@ class FreeUnblockSources {
   }) async {
     if (keyword.trim().isEmpty) return null;
 
-    final kugou = await _kugou(keyword, name, durationMs, singer: singer);
+    final kugou = await kugouByKeyword(
+      keyword,
+      name,
+      durationMs,
+      singer: singer,
+    );
     if (kugou != null) {
       debugPrint('[Unblock] 酷狗命中 $keyword');
       return kugou;
     }
-    final kuwo = await _kuwo(
+    final kuwo = await kuwoByKeyword(
       keyword,
       name,
       durationMs,
@@ -67,6 +72,23 @@ class FreeUnblockSources {
     }
     return null;
   }
+
+  /// 按歌名搜酷狗再取官方 CDN。和来源平台无关，给别的源兜底用。
+  static Future<String?> kugouByKeyword(
+    String keyword,
+    String? name,
+    int durationMs, {
+    String? singer,
+  }) => _kugou(keyword, name, durationMs, singer: singer);
+
+  /// 按歌名搜酷我，再用海棠按 rid 换地址。
+  static Future<String?> kuwoByKeyword(
+    String keyword,
+    String? name,
+    int durationMs,
+    String? quality, {
+    String? singer,
+  }) => _kuwo(keyword, name, durationMs, quality, singer: singer);
 
   /// 歌名归一：去括号注记、空白与常见标点，转小写，用来比歌名。
   static String _normTitle(String s) => s

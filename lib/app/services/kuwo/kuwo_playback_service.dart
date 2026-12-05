@@ -111,26 +111,17 @@ class KuwoPlaybackService {
     final quality = UnblockSourceService.instance.config.value.quality;
     String? url;
     try {
-      // 海棠与第三方音源并发竞速，谁先回用谁。
-      final (resolved, label) = await UnblockSourceService.firstLabeled([
-        (
-          '海棠',
-          UnblockSourceService.guardNull(() => _viaHaitangw(rid, quality)),
-        ),
-        (
-          '第三方',
-          UnblockSourceService.guardNull(
-            () => UnblockSourceService.instance.resolve(
-              platform: 'kw',
-              songId: rid,
-              keyword: meta?.keyword,
-              durationMs: meta?.durationMs ?? 0,
-              name: meta?.name,
-              singer: meta?.singer,
-            ),
-          ),
-        ),
-      ]);
+      // 海棠按 rid 是酷我自家，先给它 1.2 秒，再换别的平台互抢。
+      final (resolved, label) = await UnblockSourceService.instance.resolveLabeled(
+        platform: 'kw',
+        songId: rid,
+        keyword: meta?.keyword,
+        durationMs: meta?.durationMs ?? 0,
+        name: meta?.name,
+        singer: meta?.singer,
+        ownFetch: () => _viaHaitangw(rid, quality),
+        ownLabel: '海棠',
+      );
       url = resolved;
       if (url != null && url.isNotEmpty) {
         final sourceLabel = label == '第三方'

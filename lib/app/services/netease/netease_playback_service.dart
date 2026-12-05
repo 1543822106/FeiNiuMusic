@@ -81,29 +81,31 @@ class NetEasePlaybackService {
     // 已确认取不到的，直接返回，不再走一整套请求。
     if (_unresolvable.contains(neteaseId)) return null;
     try {
-      final result = await NetEaseApiClient.instance.songUrls([
+      final resultFuture = NetEaseApiClient.instance.songUrls([
         neteaseId,
       ], level: level);
-      final info = result[neteaseId];
-      var url = info?.url;
-
-      // 官方给不出地址（灰色/无版权/需要会员），或只给了试听片段 → 问第三方
-      // 音源。没配密钥时 resolve 直接返回 null，一个请求都不会发。
-      final needsUnblock = url == null || (info?.freeTrial ?? false);
-      var usedUnblock = false;
-      if (needsUnblock) {
-        final unblocked = await UnblockSourceService.instance.resolve(
-          platform: 'wy',
-          songId: '$neteaseId',
-          name: _titleHints[neteaseId],
-          noCopyright: info?.noCopyright ?? false,
-        );
-        if (unblocked != null) {
-          debugPrint('[NetEase] $neteaseId 由第三方音源提供地址');
-          url = unblocked;
-          usedUnblock = true;
-        }
+      // 官方和海棠/GD 同属自家，一起先跑 1.2 秒；再不行才换别的平台。
+      final unblocked = await UnblockSourceService.instance.resolve(
+        platform: 'wy',
+        songId: '$neteaseId',
+        keyword: _titleHints[neteaseId],
+        name: _titleHints[neteaseId],
+        ownFetch: () async {
+          final info = (await resultFuture)[neteaseId];
+          if (info == null || info.freeTrial) return null;
+          final raw = info.url;
+          if (raw == null || raw.isEmpty) return null;
+          return raw;
+        },
+      );
+      final info = (await resultFuture)[neteaseId];
+      var url = unblocked;
+      if ((url == null || url.isEmpty) && (info?.freeTrial ?? false)) {
+        url = info?.url;
       }
+      final usedUnblock =
+          unblocked != null &&
+          UnblockSourceService.instance.lastSourceLabel != '官方';
 
       if (url == null) {
         _unresolvable.add(neteaseId);
