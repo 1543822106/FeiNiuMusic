@@ -1,22 +1,17 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import '../../app/router/app_router.dart';
 import '../../app/services/source/music_source.dart';
 import '../../app/services/source/music_source_registry.dart';
+import '../../app/state/settings_background_state.dart';
+import '../../components/common/content_frame.dart';
 
-/// 首页左上角的音源切换。收起是一枚小圆角按钮，点开是六个源。
+/// 首页左上角的音源切换。
+///
+/// 收起是一枚小按钮，点开是一列窄菜单。外框走 [AppContentFrame]，
+/// 和「最新歌曲」同一套加框，改「不加框 / 整块描边 / 逐行卡片」时一起变。
 class HomeSourceSwitcher extends StatelessWidget {
   const HomeSourceSwitcher({super.key});
-
-  static String shortName(String label) {
-    const suffix = '音乐';
-    if (label.endsWith(suffix) && label.length > suffix.length) {
-      return label.substring(0, label.length - suffix.length);
-    }
-    return label;
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -24,37 +19,47 @@ class HomeSourceSwitcher extends StatelessWidget {
     return ValueListenableBuilder<MusicSource>(
       valueListenable: registry.current,
       builder: (context, current, _) {
-        final fg =
-            IconTheme.of(context).color ??
-            Theme.of(context).colorScheme.onSurface;
         return Align(
           alignment: Alignment.centerLeft,
-          child: Material(
-            color: fg.withValues(alpha: 0.14),
-            borderRadius: BorderRadius.circular(10),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(10),
-              onTap: () => _open(context, current),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _SourceMark(source: current, size: 18),
-                    const SizedBox(width: 6),
-                    Text(
-                      shortName(current.label),
-                      style: TextStyle(
-                        color: fg,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w500,
-                      ),
+          child: AppUnitFrameBuilder(
+            builder: (context) {
+              final fill = appUnitFill(context);
+              final fg = fill == null
+                  ? (IconTheme.of(context).color ??
+                        Theme.of(context).colorScheme.onSurface)
+                  : Theme.of(context).colorScheme.onSurface;
+              return Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => _open(context, current),
+                  child: Ink(
+                    decoration: BoxDecoration(
+                      color: fill,
+                      borderRadius: BorderRadius.circular(12),
+                      border: appUnitBorder(context),
                     ),
-                    Icon(Icons.expand_more, size: 18, color: fg),
-                  ],
+                    child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          current.label,
+                          style: TextStyle(
+                            color: fg,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        Icon(Icons.expand_more, size: 18, color: fg),
+                      ],
+                    ),
+                    ),
+                  ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
         );
       },
@@ -69,21 +74,19 @@ class HomeSourceSwitcher extends StatelessWidget {
       context: context,
       barrierDismissible: true,
       barrierLabel: '关闭音源列表',
-      barrierColor: Colors.black38,
+      barrierColor: Colors.transparent,
       pageBuilder: (dialogContext, _, _) {
-        final width = math.min(MediaQuery.sizeOf(dialogContext).width - 24, 336);
         return SizedBox.expand(
           child: Stack(
             children: [
               Positioned(
-              left: 12,
-              top: origin.dy + box.size.height + 8,
-              width: width.toDouble(),
-              child: _SourceGrid(
-                current: current,
-                onPick: (source) => Navigator.of(dialogContext).pop(source),
+                left: origin.dx,
+                top: origin.dy + box.size.height + 6,
+                child: _SourceMenu(
+                  current: current,
+                  onPick: (source) => Navigator.of(dialogContext).pop(source),
+                ),
               ),
-            ),
             ],
           ),
         );
@@ -99,104 +102,74 @@ class HomeSourceSwitcher extends StatelessWidget {
   }
 }
 
-class _SourceMark extends StatelessWidget {
-  const _SourceMark({required this.source, required this.size});
-
-  final MusicSource source;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(4),
-      child: Image.asset(
-        source.assetIcon,
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        errorBuilder: (_, _, _) => Icon(source.icon, size: size, color: source.accent),
-      ),
-    );
-  }
-}
-
-class _SourceGrid extends StatelessWidget {
-  const _SourceGrid({required this.current, required this.onPick});
+class _SourceMenu extends StatelessWidget {
+  const _SourceMenu({required this.current, required this.onPick});
 
   final MusicSource current;
   final ValueChanged<MusicSource> onPick;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: scheme.surface,
-      elevation: 8,
-      borderRadius: BorderRadius.circular(16),
-      child: Padding(
-        padding: const EdgeInsets.all(8),
-        child: GridView.count(
-          crossAxisCount: 3,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          mainAxisSpacing: 6,
-          crossAxisSpacing: 6,
-          childAspectRatio: 1.15,
-          children: [
-            for (final source in MusicSourceRegistry.all)
-              _SourceCell(
-                source: source,
-                selected: identical(source, current),
-                onTap: () => onPick(source),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SourceCell extends StatelessWidget {
-  const _SourceCell({
-    required this.source,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final MusicSource source;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = source.accent;
-    return Material(
-      color: accent.withValues(alpha: selected ? 0.22 : 0.08),
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+    final sources = MusicSourceRegistry.all;
+    final ink = Theme.of(context).colorScheme.onSurface;
+    final page = Theme.of(context).scaffoldBackgroundColor;
+    return ValueListenableBuilder<AppContentFrameStyle>(
+      valueListenable: AppBackgroundSettings.contentFrameStyle,
+      builder: (context, style, _) {
+        final menu = AppContentFrame(
+          wrapsRows: true,
+          borderRadius: 16,
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _SourceMark(source: source, size: 28),
-              const SizedBox(height: 6),
-              Text(
-                HomeSourceSwitcher.shortName(source.label),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: Theme.of(context).colorScheme.onSurface,
+              for (var i = 0; i < sources.length; i++)
+                AppContentRow(
+                  isLast: i == sources.length - 1,
+                  child: InkWell(
+                    onTap: () => onPick(sources[i]),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: sources[i].accent,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            sources[i].label,
+                            style: TextStyle(
+                              color: ink,
+                              fontSize: 14,
+                              fontWeight: identical(sources[i], current)
+                                  ? FontWeight.w500
+                                  : FontWeight.w400,
+                            ),
+                          ),
+                          if (identical(sources[i], current)) ...[
+                            const SizedBox(width: 8),
+                            Icon(Icons.check, size: 16, color: ink),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
-              ),
             ],
           ),
-        ),
-      ),
+        );
+        if (style == AppContentFrameStyle.cards) return menu;
+        return ColoredBox(color: page, child: menu);
+      },
     );
   }
 }
