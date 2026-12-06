@@ -3,13 +3,11 @@ import 'package:flutter/material.dart';
 import '../../app/router/app_router.dart';
 import '../../app/services/source/music_source.dart';
 import '../../app/services/source/music_source_registry.dart';
-import '../../app/state/settings_background_state.dart';
-import '../../components/common/content_frame.dart';
 
 /// 首页左上角的音源切换。
 ///
-/// 收起是一枚小按钮，点开是一列窄菜单。外框走 [AppContentFrame]，
-/// 和「最新歌曲」同一套加框，改「不加框 / 整块描边 / 逐行卡片」时一起变。
+/// 菜单自己用一块不透明的底加描边，不跟「最新歌曲」的加框走。
+/// 那套默认可以是全透明，套过来菜单会看不见。
 class HomeSourceSwitcher extends StatelessWidget {
   const HomeSourceSwitcher({super.key});
 
@@ -19,47 +17,38 @@ class HomeSourceSwitcher extends StatelessWidget {
     return ValueListenableBuilder<MusicSource>(
       valueListenable: registry.current,
       builder: (context, current, _) {
+        final scheme = Theme.of(context).colorScheme;
         return Align(
           alignment: Alignment.centerLeft,
-          child: AppUnitFrameBuilder(
-            builder: (context) {
-              final fill = appUnitFill(context);
-              final fg = fill == null
-                  ? (IconTheme.of(context).color ??
-                        Theme.of(context).colorScheme.onSurface)
-                  : Theme.of(context).colorScheme.onSurface;
-              return Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () => _open(context, current),
-                  child: Ink(
-                    decoration: BoxDecoration(
-                      color: fill,
-                      borderRadius: BorderRadius.circular(12),
-                      border: appUnitBorder(context),
+          child: Material(
+            color: scheme.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: scheme.outlineVariant),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => _open(context, current),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 5, 6, 5),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _SourceIcon(source: current, size: 18),
+                    const SizedBox(width: 6),
+                    Text(
+                      current.label,
+                      style: TextStyle(
+                        color: scheme.onSurface,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
-                    child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          current.label,
-                          style: TextStyle(
-                            color: fg,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        Icon(Icons.expand_more, size: 18, color: fg),
-                      ],
-                    ),
-                    ),
-                  ),
+                    Icon(Icons.expand_more, size: 18, color: scheme.onSurface),
+                  ],
                 ),
-              );
-            },
+              ),
+            ),
           ),
         );
       },
@@ -102,6 +91,28 @@ class HomeSourceSwitcher extends StatelessWidget {
   }
 }
 
+class _SourceIcon extends StatelessWidget {
+  const _SourceIcon({required this.source, required this.size});
+
+  final MusicSource source;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(4),
+      child: Image.asset(
+        source.assetIcon,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) =>
+            Icon(source.icon, size: size, color: source.accent),
+      ),
+    );
+  }
+}
+
 class _SourceMenu extends StatelessWidget {
   const _SourceMenu({required this.current, required this.onPick});
 
@@ -110,66 +121,55 @@ class _SourceMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final sources = MusicSourceRegistry.all;
-    final ink = Theme.of(context).colorScheme.onSurface;
-    final page = Theme.of(context).scaffoldBackgroundColor;
-    return ValueListenableBuilder<AppContentFrameStyle>(
-      valueListenable: AppBackgroundSettings.contentFrameStyle,
-      builder: (context, style, _) {
-        final menu = AppContentFrame(
-          wrapsRows: true,
-          borderRadius: 16,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var i = 0; i < sources.length; i++)
-                AppContentRow(
-                  isLast: i == sources.length - 1,
-                  child: InkWell(
-                    onTap: () => onPick(sources[i]),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
+    final selectedFill = Color.alphaBlend(
+      scheme.onSurface.withValues(alpha: 0.08),
+      scheme.surface,
+    );
+    return Material(
+      color: scheme.surface,
+      elevation: 2,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final source in sources)
+            InkWell(
+              onTap: () => onPick(source),
+              child: ColoredBox(
+                color: identical(source, current)
+                    ? selectedFill
+                    : Colors.transparent,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 9, 14, 9),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _SourceIcon(source: source, size: 18),
+                      const SizedBox(width: 8),
+                      Text(
+                        source.label,
+                        style: TextStyle(
+                          color: scheme.onSurface,
+                          fontSize: 14,
+                          fontWeight: identical(source, current)
+                              ? FontWeight.w500
+                              : FontWeight.w400,
+                        ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: sources[i].accent,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            sources[i].label,
-                            style: TextStyle(
-                              color: ink,
-                              fontSize: 14,
-                              fontWeight: identical(sources[i], current)
-                                  ? FontWeight.w500
-                                  : FontWeight.w400,
-                            ),
-                          ),
-                          if (identical(sources[i], current)) ...[
-                            const SizedBox(width: 8),
-                            Icon(Icons.check, size: 16, color: ink),
-                          ],
-                        ],
-                      ),
-                    ),
+                    ],
                   ),
                 ),
-            ],
-          ),
-        );
-        if (style == AppContentFrameStyle.cards) return menu;
-        return ColoredBox(color: page, child: menu);
-      },
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

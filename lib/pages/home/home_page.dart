@@ -1430,6 +1430,13 @@ class _HomePageState extends State<HomePage>
                 ),
           backgroundColor: Colors.transparent,
           elevation: 0,
+          actions: [
+            IconButton(
+              tooltip: '搜索',
+              icon: const Icon(Icons.search_rounded),
+              onPressed: _openSearch,
+            ),
+          ],
         ),
         drawer: useBottomNavigation
             ? null
