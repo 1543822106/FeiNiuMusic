@@ -20,6 +20,15 @@ class HomeSourceSwitcher extends StatelessWidget {
     return label;
   }
 
+  /// 比纯白略灰一点，毛玻璃底下还能透出封面。
+  static Color _panelFill(ColorScheme scheme) {
+    final gray = Color.alphaBlend(
+      scheme.onSurface.withValues(alpha: 0.06),
+      scheme.surface,
+    );
+    return gray.withValues(alpha: 0.9);
+  }
+
   @override
   Widget build(BuildContext context) {
     final registry = MusicSourceRegistry.instance;
@@ -30,12 +39,12 @@ class HomeSourceSwitcher extends StatelessWidget {
         return Align(
           alignment: Alignment.centerLeft,
           child: _Glass(
-            radius: 16,
-            fill: scheme.surface.withValues(alpha: 0.78),
+            radius: 20,
+            fill: _panelFill(scheme),
             border: scheme.outlineVariant,
             onTap: () => _open(context, current),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 5, 6, 5),
+              padding: const EdgeInsets.fromLTRB(12, 5, 10, 5),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -172,10 +181,10 @@ class _SourceMenu extends StatelessWidget {
     final sources = MusicSourceRegistry.all;
     return _Glass(
       radius: 18,
-      fill: scheme.surface.withValues(alpha: 0.82),
+      fill: HomeSourceSwitcher._panelFill(scheme),
       border: scheme.outlineVariant,
       child: Padding(
-        padding: const EdgeInsets.all(6),
+        padding: const EdgeInsets.all(8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -226,7 +235,7 @@ class _SourceChip extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 7, 12, 7),
+          padding: const EdgeInsets.fromLTRB(10, 7, 14, 7),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
