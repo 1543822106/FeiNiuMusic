@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 
 import '../../app/router/app_router.dart';
@@ -6,10 +8,17 @@ import '../../app/services/source/music_source_registry.dart';
 
 /// 首页左上角的音源切换。
 ///
-/// 菜单自己用一块不透明的底加描边，不跟「最新歌曲」的加框走。
-/// 那套默认可以是全透明，套过来菜单会看不见。
+/// 菜单是一块圆角毛玻璃，每个源自己再套一个小框。名字去掉「音乐」，图标留下。
 class HomeSourceSwitcher extends StatelessWidget {
   const HomeSourceSwitcher({super.key});
+
+  static String shortName(String label) {
+    const suffix = '音乐';
+    if (label.endsWith(suffix) && label.length > suffix.length) {
+      return label.substring(0, label.length - suffix.length);
+    }
+    return label;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -20,33 +29,28 @@ class HomeSourceSwitcher extends StatelessWidget {
         final scheme = Theme.of(context).colorScheme;
         return Align(
           alignment: Alignment.centerLeft,
-          child: Material(
-            color: scheme.surface,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: BorderSide(color: scheme.outlineVariant),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: () => _open(context, current),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(8, 5, 6, 5),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _SourceIcon(source: current, size: 18),
-                    const SizedBox(width: 6),
-                    Text(
-                      current.label,
-                      style: TextStyle(
-                        color: scheme.onSurface,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
+          child: _Glass(
+            radius: 16,
+            fill: scheme.surface.withValues(alpha: 0.78),
+            border: scheme.outlineVariant,
+            onTap: () => _open(context, current),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 5, 6, 5),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _SourceIcon(source: current, size: 18),
+                  const SizedBox(width: 6),
+                  Text(
+                    shortName(current.label),
+                    style: TextStyle(
+                      color: scheme.onSurface,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
                     ),
-                    Icon(Icons.expand_more, size: 18, color: scheme.onSurface),
-                  ],
-                ),
+                  ),
+                  Icon(Icons.expand_more, size: 18, color: scheme.onSurface),
+                ],
               ),
             ),
           ),
@@ -91,6 +95,49 @@ class HomeSourceSwitcher extends StatelessWidget {
   }
 }
 
+class _Glass extends StatelessWidget {
+  const _Glass({
+    required this.radius,
+    required this.fill,
+    required this.border,
+    required this.child,
+    this.onTap,
+  });
+
+  final double radius;
+  final Color fill;
+  final Color border;
+  final Widget child;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final panel = ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: fill,
+            borderRadius: BorderRadius.circular(radius),
+            border: Border.all(color: border),
+          ),
+          child: child,
+        ),
+      ),
+    );
+    if (onTap == null) return panel;
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(radius),
+        onTap: onTap,
+        child: panel,
+      ),
+    );
+  }
+}
+
 class _SourceIcon extends StatelessWidget {
   const _SourceIcon({required this.source, required this.size});
 
@@ -123,52 +170,79 @@ class _SourceMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final sources = MusicSourceRegistry.all;
-    final selectedFill = Color.alphaBlend(
-      scheme.onSurface.withValues(alpha: 0.08),
-      scheme.surface,
+    return _Glass(
+      radius: 18,
+      fill: scheme.surface.withValues(alpha: 0.82),
+      border: scheme.outlineVariant,
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var i = 0; i < sources.length; i++) ...[
+              if (i > 0) const SizedBox(height: 6),
+              _SourceChip(
+                source: sources[i],
+                selected: identical(sources[i], current),
+                onTap: () => onPick(sources[i]),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
+  }
+}
+
+class _SourceChip extends StatelessWidget {
+  const _SourceChip({
+    required this.source,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final MusicSource source;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final fill = selected
+        ? scheme.onSurface.withValues(alpha: 0.10)
+        : scheme.surface.withValues(alpha: 0.72);
     return Material(
-      color: scheme.surface,
-      elevation: 2,
+      color: fill,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: scheme.outlineVariant),
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: selected
+              ? scheme.onSurface.withValues(alpha: 0.18)
+              : scheme.outlineVariant,
+        ),
       ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (final source in sources)
-            InkWell(
-              onTap: () => onPick(source),
-              child: ColoredBox(
-                color: identical(source, current)
-                    ? selectedFill
-                    : Colors.transparent,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 9, 14, 9),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _SourceIcon(source: source, size: 18),
-                      const SizedBox(width: 8),
-                      Text(
-                        source.label,
-                        style: TextStyle(
-                          color: scheme.onSurface,
-                          fontSize: 14,
-                          fontWeight: identical(source, current)
-                              ? FontWeight.w500
-                              : FontWeight.w400,
-                        ),
-                      ),
-                    ],
-                  ),
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 7, 12, 7),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _SourceIcon(source: source, size: 18),
+              const SizedBox(width: 8),
+              Text(
+                HomeSourceSwitcher.shortName(source.label),
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontSize: 14,
+                  fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
                 ),
               ),
-            ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
