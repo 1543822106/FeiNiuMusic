@@ -471,82 +471,72 @@ class UnblockSourceService {
         ? FreeUnblockSources.gdStudio(gdNeteaseId, quality: effectiveQuality)
         : Future.value(null);
 
-    // 自家先走，最多领先 1.2 秒。超时或失败后，其它源一起跑，谁先拿到用谁。
-    final own = <(String, Future<String?>)>[];
+    // 一家一家问。拿到地址就停，不再把后面的源也打出去。
+    final own = <(String, Future<String?> Function())>[];
     if (ownFetch != null) {
-      own.add((ownLabel, guardNull(ownFetch)));
+      own.add((ownLabel, ownFetch));
     }
     if (freeFallbackActive && platform != 'kw') {
       own.add((
         _builtinLabel(platform),
-        guardNull(
-          () => _builtinUrl(
-            platform: platform,
-            songId: songId,
-            name: name,
-            singer: singer,
-          ),
+        () => _builtinUrl(
+          platform: platform,
+          songId: songId,
+          name: name,
+          singer: singer,
         ),
       ));
-      if (gdNeteaseId != null) own.add(('GD', guardNull(tryGd)));
+      if (gdNeteaseId != null) own.add(('GD', tryGd));
     }
-    final fallback = <(String, Future<String?>)>[];
+    final fallback = <(String, Future<String?> Function())>[];
     if (freeFallbackActive) {
       final query = (keyword ?? '').trim();
       if (query.isNotEmpty) {
         if (platform != 'kg') {
           fallback.add((
             '酷狗',
-            guardNull(
-              () => FreeUnblockSources.kugouByKeyword(
-                query,
-                name,
-                durationMs,
-                singer: singer,
-              ),
+            () => FreeUnblockSources.kugouByKeyword(
+              query,
+              name,
+              durationMs,
+              singer: singer,
             ),
           ));
         }
         if (platform != 'kw') {
           fallback.add((
             '酷我',
-            guardNull(
-              () => FreeUnblockSources.kuwoByKeyword(
-                query,
-                name,
-                durationMs,
-                effectiveQuality,
-                singer: singer,
-              ),
+            () => FreeUnblockSources.kuwoByKeyword(
+              query,
+              name,
+              durationMs,
+              effectiveQuality,
+              singer: singer,
             ),
           ));
         }
         if (platform != 'mg') {
           fallback.add((
             '溯音',
-            guardNull(
-              () => FreeUnblockSources.oiapiMigu(
-                name: (name == null || name.isEmpty) ? query : name,
-                singer: singer,
-              ),
+            () => FreeUnblockSources.oiapiMigu(
+              name: (name == null || name.isEmpty) ? query : name,
+              singer: singer,
             ),
           ));
         }
         if (platform != 'tx') {
           fallback.add((
             '巡回寺',
-            guardNull(
-              () => _qqByKeyword(query, durationMs, background: background),
-            ),
+            () => _qqByKeyword(query, durationMs, background: background),
           ));
         }
       }
     }
     if (lxEnabled) {
-      fallback.add(('脚本', guardNull(() => tryLx(background))));
+      fallback.add(('脚本', () => tryLx(background)));
     }
-    if (ikunAvailable) fallback.add(('爱酷', guardNull(tryIkun)));
-    if (lianlanOk) fallback.add(('聆澜', guardNull(tryLianlan)));
+    if (ikunAvailable) fallback.add(('爱酷', tryIkun));
+    if (lianlanOk) fallback.add(('聆澜', tryLianlan));
 
     final (url, label) = await _preferOwn(own, fallback);
     if (url != null) {
@@ -557,44 +547,25 @@ class UnblockSourceService {
     return null;
   }
 
-  /// 自家这组先跑。有地址就直接用，失败了立刻放开兜底。
-  /// 1.2 秒还挂着，兜底开始和它一起抢，谁先拿到用谁。
-  static const Duration _ownHeadStart = Duration(milliseconds: 1200);
-
+  /// 自家先按顺序问。有地址就停，没有再按顺序问兜底。
   Future<(String?, String)> _preferOwn(
-    List<(String, Future<String?>)> own,
-    List<(String, Future<String?>)> fallback,
+    List<(String, Future<String?> Function())> own,
+    List<(String, Future<String?> Function())> fallback,
   ) async {
-    if (own.isEmpty) return firstLabeled(fallback);
-    var ownDone = false;
-    (String?, String)? ownResult;
-    final tracked = firstLabeled(own).then((result) {
-      ownDone = true;
-      ownResult = result;
-      return result;
-    });
-    await Future.any<void>([
-      tracked.then((_) {}),
-      Future<void>.delayed(_ownHeadStart),
-    ]);
-    if (ownResult?.$1 != null) return ownResult!;
-    if (fallback.isEmpty) return ownDone ? ownResult! : tracked;
-    if (ownDone) return firstLabeled(fallback);
-    final others = firstLabeled(fallback);
-    final winner = Completer<(String?, String)>();
-    tracked.then((result) {
-      if (!winner.isCompleted && result.$1 != null) winner.complete(result);
-    });
-    others.then((result) {
-      if (!winner.isCompleted && result.$1 != null) winner.complete(result);
-    });
-    Future.wait<void>([
-      tracked.then((_) {}),
-      others.then((_) {}),
-    ]).then((_) {
-      if (!winner.isCompleted) winner.complete((null, ''));
-    });
-    return winner.future;
+    final ownResult = await _firstLazy(own);
+    if (ownResult.$1 != null) return ownResult;
+    return _firstLazy(fallback);
+  }
+
+  /// 按列表顺序取址。前一个给出地址就不再调用后面的。
+  static Future<(String?, String)> _firstLazy(
+    List<(String, Future<String?> Function())> items,
+  ) async {
+    for (final (label, fetch) in items) {
+      final value = await guardNull(fetch);
+      if (value != null && value.isNotEmpty) return (value, label);
+    }
+    return (null, '');
   }
 
   /// 聚合脚本里收进来的四条直链：网易/酷狗走海棠，QQ 走巡回寺，咪咕走溯音。
@@ -667,27 +638,6 @@ class UnblockSourceService {
         }
         remaining--;
         if (remaining == 0) completer.complete(null);
-      });
-    }
-    return completer.future;
-  }
-
-  /// 带标签的并发竞速：返回 (第一个非空地址, 它的标签)；全空返回 (null, '')。
-  static Future<(String?, String)> firstLabeled(
-    List<(String, Future<String?>)> items,
-  ) {
-    if (items.isEmpty) return Future.value((null, ''));
-    final completer = Completer<(String?, String)>();
-    var remaining = items.length;
-    for (final (label, future) in items) {
-      future.then((value) {
-        if (completer.isCompleted) return;
-        if (value != null && value.isNotEmpty) {
-          completer.complete((value, label));
-          return;
-        }
-        remaining--;
-        if (remaining == 0) completer.complete((null, ''));
       });
     }
     return completer.future;
