@@ -115,6 +115,10 @@ class PlayerService with WidgetsBindingObserver {
   /// （前进/回卷），避免媒体损坏时无限重试刷屏。
   final Set<String> _mediaKitFailedSongIds = {};
 
+  /// 在线歌已经因「打不开」丢弃过一次播放地址缓存。再失败就跳过，
+  /// 不再把同一条坏链（TLS 被掐、空响应、非音频正文）重放一遍。
+  final Set<String> _onlineUrlRetriedSongIds = {};
+
   /// 每首歌因为**网络抖动**原地重连过几次（会话内，播成功后清零）。
   /// 见 [_handlePlayerError] 里的网络分支。
   final Map<String, int> _networkRetryCounts = {};
@@ -506,6 +510,11 @@ class PlayerService with WidgetsBindingObserver {
       if (song != null && ms > 0) {
         _maybePersistPlaybackDuration(song, ms);
       }
+      // 引擎真的读出时长，才放行后续的播放列表索引。在这之前 mpv 解复用
+      // 失败会自己跳到下一项，那些索引不能当成用户切歌。
+      if (value != null && value > Duration.zero) {
+        _releasePendingLoad(engine);
+      }
       _emitSnapshot(force: true);
     });
     engine.bufferedPositionStream.listen((value) {
@@ -546,7 +555,10 @@ class PlayerService with WidgetsBindingObserver {
       if (state.playing &&
           state.processingState == EngineProcessingState.ready) {
         final cur = currentSong.value;
-        if (cur != null) _networkRetryCounts.remove(cur.id);
+        if (cur != null) {
+          _networkRetryCounts.remove(cur.id);
+          _onlineUrlRetriedSongIds.remove(cur.id);
+        }
       }
       // 无损大文件（media_kit 直连原始流）对网络要求高：缓冲超时提示网络缓慢。
       // 仅当前激活的 media_kit 引擎 + 缓冲态持续超过阈值时提示一次（去重）。
@@ -1093,7 +1105,12 @@ class PlayerService with WidgetsBindingObserver {
     }
     // 随机播放时逻辑顺序与引擎 run 内物理顺序不一致（会跳 index 播）。
     _engineOrderMatchesQueue = playbackMode.value != PlaybackMode.shuffle;
-    _pendingLoadLogicalIndex = null;
+    // just_audio 的 open 返回时索引已经落定，可以放行。media_kit 的 open
+    // 返回只说明列表交出去了，解复用还没完成；认不出格式时 mpv 会把索引
+    // 推进到下一项。等引擎报出时长再放行，否则 UI 会跟着跳到下一首。
+    if (target.kind != EngineKind.mediaKit) {
+      _pendingLoadLogicalIndex = null;
+    }
     // loadQueue 返回后校准：以引擎实际 currentIndex 为准。
     //
     // 只在引擎**确实加载了源**（非 idle）时校准。preload=false 的
@@ -1105,9 +1122,15 @@ class PlayerService with WidgetsBindingObserver {
     if (target.processingState != EngineProcessingState.idle) {
       final actualIdx = target.currentIndex;
       if (actualIdx != null && actualIdx >= 0) {
-        final actualLogical = _activeRunStart + actualIdx;
-        if (actualLogical >= 0 && actualLogical < queue.value.length) {
-          _activateSong(actualLogical);
+        // media_kit：解复用失败时索引已经滑到下一项。只在它仍停在我们
+        // 请求的那一首时才采纳，避免把 UI 改去下一首。
+        final adopt = target.kind != EngineKind.mediaKit ||
+            actualIdx == localIndex;
+        if (adopt) {
+          final actualLogical = _activeRunStart + actualIdx;
+          if (actualLogical >= 0 && actualLogical < queue.value.length) {
+            _activateSong(actualLogical);
+          }
         }
       }
     }
@@ -1385,6 +1408,7 @@ class PlayerService with WidgetsBindingObserver {
     // 有机会再试，而不是整个会话内一直被跳过。升级标记
     // （_mediaKitEscalateSongIds）是结构性路由决定，不在此清除。
     _mediaKitFailedSongIds.clear();
+    _onlineUrlRetriedSongIds.clear();
     // 等待初始化（含旧播放会话恢复）完成，避免 setAudioSources 与恢复流程
     // 并发交错导致播放器物理 loop/shuffle 状态被覆盖。
     await _initFuture;
@@ -1961,7 +1985,10 @@ class PlayerService with WidgetsBindingObserver {
     // - media_kit 解码失败（mpv demux 错误）→ 重试同一原始流，连续失败跳过
     //   该歌（前进/回卷），不卡死在不可播的源上。
     // 两种都避免反复重试死循环（会话级标记）。
+    // 恢复期间忽略引擎索引：mpv 认不出格式时会自己跳到下一项，
+    // 那个索引事件不能把当前歌曲改掉。
     _recoveringCurrentSource = true;
+    _suppressEngineIndex = true;
     try {
       final isMediaKitError = _activeEngine.kind == EngineKind.mediaKit;
       final errorMsg = error.message;
@@ -2046,12 +2073,37 @@ class PlayerService with WidgetsBindingObserver {
         // media_kit 解码失败（mpv demux 错误）：**不能降级回 just_audio**
         // （走 media_kit 的格式 ExoPlayer 解不了）。
         //
-        // 直连原始流（/track/stream）失败通常意味着 mpv 认不出该格式或流
-        // 有问题。策略：第一次失效转码缓存后重试同一原始流；连续两次失败
-        // → 跳过该歌（前进/回卷），不卡死在不可播的源上。
-        if (_mediaKitFailedSongIds.contains(failedSong.id)) {
+        // 在线歌第一次失败多半是这条地址本身打不开（http 被改成 https 后
+        // TLS 握手被掐、正文是网页/空响应），重放缓存地址必然再失败。
+        // 先丢掉缓存、重新取址，再播一次。本地/NAS 没有这条缓存，仍是
+        // 同一条流重试一次。连续失败再跳过，不卡死在不可播的源上。
+        final online = _isThirdPartyOnline(failedSong);
+        if (online && !_onlineUrlRetriedSongIds.contains(failedSong.id)) {
+          _onlineUrlRetriedSongIds.add(failedSong.id);
+          _invalidateOnlinePlaybackUrl(failedSong);
+          _debugLog(
+            'media_kit 打不开 ${failedSong.title}，丢弃缓存地址后重取 '
+            'error=$errorMsg',
+          );
+          _quitTranscodeFor(failedSong.id);
+          _applyEngineKinds(await _computeEngineKinds(list));
+          await _activateLogicalIndex(
+            failedIndex,
+            initialPosition: seekPos > Duration.zero ? seekPos : null,
+          );
+          if (wasPlaying) {
+            await _startPlayback();
+          }
+          return;
+        }
+        if (_mediaKitFailedSongIds.contains(failedSong.id) || online) {
           _mediaKitFailedSongIds.add(failedSong.id);
-          await _skipFailedSong(failedSong, wasPlaying, reason: errorMsg);
+          await _skipFailedSong(
+            failedSong,
+            wasPlaying,
+            failedIndex: failedIndex,
+            reason: errorMsg,
+          );
           return;
         }
         _mediaKitFailedSongIds.add(failedSong.id);
@@ -2113,6 +2165,7 @@ class PlayerService with WidgetsBindingObserver {
       }
     } finally {
       _recoveringCurrentSource = false;
+      _suppressEngineIndex = false;
     }
   }
 
@@ -2127,6 +2180,43 @@ class PlayerService with WidgetsBindingObserver {
       unawaited(svc.quitFor(songId));
     }
     svc.invalidate(songId);
+  }
+
+  bool _isThirdPartyOnline(SongEntity song) =>
+      song.isNetease ||
+      song.isQQ ||
+      song.isKugou ||
+      song.isKuwo ||
+      song.isMigu;
+
+  /// 丢掉在线歌的播放地址缓存，下次取址会重新走音源。
+  void _invalidateOnlinePlaybackUrl(SongEntity song) {
+    _invalidateResolvedSource(song);
+    if (song.isNetease) {
+      final id = song.neteaseId;
+      if (id != null) NetEasePlaybackService.instance.invalidate(id);
+    } else if (song.isQQ) {
+      final mid = song.qqMid;
+      if (mid != null) QQPlaybackService.instance.invalidate(mid);
+    } else if (song.isKugou) {
+      final hash = song.kugouHash;
+      if (hash != null) KugouPlaybackService.instance.invalidate(hash);
+    } else if (song.isKuwo) {
+      final rid = song.kuwoRid;
+      if (rid != null) KuwoPlaybackService.instance.invalidate(rid);
+    } else if (song.isMigu) {
+      final cid = song.miguCopyrightId;
+      if (cid != null) MiguPlaybackService.instance.invalidate(cid);
+    }
+  }
+
+  /// 这次打开的文件已经被引擎读出时长，后续播放列表索引才是真的切歌。
+  void _releasePendingLoad(PlayerEngine engine) {
+    final expected = _pendingLoadLogicalIndex;
+    if (expected == null) return;
+    final local = engine.currentIndex;
+    if (local == null || _activeRunStart + local != expected) return;
+    _pendingLoadLogicalIndex = null;
   }
 
   /// media_kit 连续失败后跳过该歌：前进到下一首；队尾则按 loop 回卷/停止。
@@ -2183,6 +2273,7 @@ class PlayerService with WidgetsBindingObserver {
   Future<void> _skipFailedSong(
     SongEntity failedSong,
     bool wasPlaying, {
+    required int failedIndex,
     String? reason,
   }) async {
     if (kDebugMode) {
@@ -2198,7 +2289,9 @@ class PlayerService with WidgetsBindingObserver {
       type: ToastType.error,
     );
     final list = queue.value;
-    final idx = currentIndex.value;
+    // 用失败歌曲的索引，不用 currentIndex。mpv 失败时会先把播放列表
+    // 推进到下一项，currentIndex 可能已经是队尾，按它跳过会直接绕回第一首。
+    final idx = failedIndex;
     if (list.isEmpty || idx < 0 || idx >= list.length) return;
     if (idx >= list.length - 1) {
       // 逻辑队尾：loop 回卷到队首（可能跨引擎）。

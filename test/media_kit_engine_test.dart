@@ -20,6 +20,55 @@ void main() {
     });
   });
 
+  group('mediaKitErrorPlaylistIndex', () {
+    test('文件还没打开时，错误算在刚打开的那一首，而不是 mpv 跳到的下一首', () {
+      expect(
+        mediaKitErrorPlaylistIndex(
+          liveIndex: 3,
+          openedIndex: 2,
+          duration: Duration.zero,
+          playlistLength: 4,
+        ),
+        2,
+      );
+    });
+
+    test('已经读出时长后，错误用当前索引', () {
+      expect(
+        mediaKitErrorPlaylistIndex(
+          liveIndex: 3,
+          openedIndex: 2,
+          duration: const Duration(minutes: 3),
+          playlistLength: 4,
+        ),
+        3,
+      );
+    });
+
+    test('索引还停在打开的那一首时，不用改', () {
+      expect(
+        mediaKitErrorPlaylistIndex(
+          liveIndex: 2,
+          openedIndex: 2,
+          duration: Duration.zero,
+          playlistLength: 4,
+        ),
+        2,
+      );
+    });
+  });
+
+  group('mediaKitUrlHint', () {
+    test('只保留协议、主机和后缀', () {
+      expect(
+        mediaKitUrlHint(
+          'http://cdn.example.com/a/b.mp3?token=secret',
+        ),
+        'http://cdn.example.com (.mp3)',
+      );
+    });
+  });
+
   group('mediaKitProcessingState', () {
     test('中间歌曲 EOF 不上报整个播放列表完成', () {
       expect(

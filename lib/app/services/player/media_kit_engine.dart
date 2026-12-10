@@ -32,6 +32,39 @@ int mediaKitCompletedPlaylistIndex({
   required int nativeIndex,
 }) => observedIndex ?? nativeIndex;
 
+/// 文件还没打开（时长仍是 0）时，mpv 解复用失败会把播放列表推进到下一项。
+/// 这时 [liveIndex] 已经是下一首，错误仍属于刚 [openedIndex] 打开的那一首。
+/// 已经读出时长后再出错，就用当前索引（那是真的播到了这一首）。
+@visibleForTesting
+int? mediaKitErrorPlaylistIndex({
+  required int liveIndex,
+  required int? openedIndex,
+  required Duration duration,
+  required int playlistLength,
+}) {
+  final liveOk = liveIndex >= 0 && liveIndex < playlistLength;
+  final openedOk =
+      openedIndex != null &&
+      openedIndex >= 0 &&
+      openedIndex < playlistLength;
+  if (duration <= Duration.zero && openedOk && liveIndex != openedIndex) {
+    return openedIndex;
+  }
+  return liveOk ? liveIndex : null;
+}
+
+/// 失败日志只留协议、主机和后缀，不带签名 query。
+@visibleForTesting
+String mediaKitUrlHint(String uri) {
+  final parsed = Uri.tryParse(uri);
+  if (parsed == null || parsed.host.isEmpty) return '';
+  final name = parsed.path.split('/').last;
+  final dot = name.lastIndexOf('.');
+  final ext = dot >= 0 ? name.substring(dot) : '';
+  final shortExt = ext.length <= 8 ? ext : '';
+  return '${parsed.scheme}://${parsed.host}${shortExt.isEmpty ? '' : ' ($shortExt)'}';
+}
+
 /// 部分 FLAC 在尾部附带非音频字节时，FFmpeg 会先报一条解码错误，紧接着
 /// 正常 EOF。这个错误不应触发“重载当前歌曲”，否则会带着末尾进度重开并
 /// 形成反复暂停；真正发生在歌曲中段的解码错误仍交给业务层恢复。
@@ -81,6 +114,10 @@ class MediaKitEngine implements PlayerEngine {
   mk.Player? _player;
   bool _disposed = false;
   int? _observedPlaylistIndex;
+
+  /// 本次 `open` 请求的播放列表索引。解复用完成（时长 > 0）前，mpv 若因
+  /// 认不出格式把索引推进到下一项，错误仍算在这个索引上。
+  int? _openedIndex;
   int _loadGeneration = 0;
   bool _playRequested = false;
   int? _recoveringEofIndex;
@@ -158,6 +195,7 @@ class MediaKitEngine implements PlayerEngine {
       }
     });
     player.stream.duration.listen((v) {
+      if (v > Duration.zero) _openedIndex = null;
       if (!_durationCtl.isClosed) _durationCtl.add(v);
     });
     player.stream.buffer.listen((v) {
@@ -260,17 +298,24 @@ class MediaKitEngine implements PlayerEngine {
         );
         return;
       }
-      debugPrint('[MediaKitEngine] error="$msg" index=${state.playlist.index}');
-      if (_errorCtl.isClosed) return;
-      // mpv 错误不带索引；附加当前播放列表索引，让 PlayerService 能定位
-      // 失败歌曲并触发恢复/降级。
-      final idx = state.playlist.index;
-      _errorCtl.add(
-        EngineError(
-          message: msg,
-          index: idx >= 0 && idx < state.playlist.medias.length ? idx : null,
-        ),
+      final medias = state.playlist.medias;
+      final idx = mediaKitErrorPlaylistIndex(
+        liveIndex: state.playlist.index,
+        openedIndex: _openedIndex,
+        duration: state.duration,
+        playlistLength: medias.length,
       );
+      final hint = idx != null && idx >= 0 && idx < medias.length
+          ? mediaKitUrlHint(medias[idx].uri)
+          : '';
+      debugPrint(
+        '[MediaKitEngine] error="$msg" index=$idx'
+        '${hint.isEmpty ? '' : ' url=$hint'}',
+      );
+      if (_errorCtl.isClosed) return;
+      // mpv 错误不带索引；附加失败项的播放列表索引，让 PlayerService 能定位
+      // 失败歌曲并触发恢复/降级。文件还没打开时不用已经往前跳的 live index。
+      _errorCtl.add(EngineError(message: msg, index: idx));
     });
   }
 
@@ -387,6 +432,7 @@ class MediaKitEngine implements PlayerEngine {
     final safeIndex = index.clamp(0, medias.length - 1);
     // 在 open 的 playlist 事件异步送达前，completed 判定也必须有正确种子。
     _observedPlaylistIndex = safeIndex;
+    _openedIndex = safeIndex;
     await player
         .open(mk.Playlist(medias, index: safeIndex), play: false)
         .timeout(openTimeout);
@@ -523,6 +569,7 @@ class MediaKitEngine implements PlayerEngine {
     if (p == null) return;
     final medias = p.state.playlist.medias;
     if (index < 0 || index >= medias.length) return;
+    _openedIndex = index;
     // media_kit 无公开"跳索引"API：以当前播放列表为蓝本，在目标索引处重开。
     // open(play: 当前状态) 保持播放/暂停语义。
     await p.open(mk.Playlist(medias, index: index), play: p.state.playing);

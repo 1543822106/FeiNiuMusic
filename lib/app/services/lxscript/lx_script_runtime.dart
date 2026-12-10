@@ -6,6 +6,30 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_js/flutter_js.dart';
 
+/// 聆澜取址 URL 里的平台代号。不是这条接口就返回 null。
+@visibleForTesting
+String? lianlanMusicSource(Uri uri) {
+  if (uri.host != 'source.shiqianjiang.cn') return null;
+  if (!uri.path.contains('/api/music/url')) return null;
+  final source = uri.queryParameters['source'];
+  if (source == null || source.isEmpty) return null;
+  return source;
+}
+
+/// 响应正文是不是「这个平台没有通道」。
+@visibleForTesting
+bool lianlanNoChannel(String body) =>
+    body.toLowerCase().contains('no channel available');
+
+/// 429 正文里的「约 41 秒」。解析不到就用 60 秒，和接口自己的窗口一致。
+@visibleForTesting
+int lianlanRateLimitSeconds(String body) {
+  final matched = RegExp(r'约\s*(\d+)\s*秒').firstMatch(body);
+  final parsed = matched == null ? null : int.tryParse(matched.group(1)!);
+  if (parsed == null || parsed <= 0) return 60;
+  return parsed;
+}
+
 /// 单个 LX（洛雪）脚本音源的句柄。
 ///
 /// **所有脚本共用一个 JS 运行时**（见 [_LxEngine]），本类只是按 scriptId 的轻量
@@ -108,6 +132,15 @@ class _LxEngine {
   bool _booted = false;
   int _reqSeq = 0;
   Timer? _pump;
+
+  /// 聆澜某个平台回了「no channel available」之后，本会话不再打这个平台。
+  /// 脚本仍会声明支持 kg，队列预取就会一首一首打过去，五十次就把全站限流打满。
+  final Map<String, ({int statusCode, Object? body})> _noChannel = {};
+
+  /// 聆澜 429 之后整站先停。限流是按 key 算的，继续打 kg 会把网易云/酷我也一起掐掉。
+  DateTime? _lianlanPausedUntil;
+  int _lianlanPauseStatus = 429;
+  Object? _lianlanPauseBody;
 
   /// 取址串行闸：两级队列，前台（正在点的歌、测试脚本）永远排在后台预取前面。
   /// 引擎仍然一次只跑一个取址。
@@ -381,6 +414,28 @@ class _LxEngine {
     String url,
     Map<String, dynamic> options,
   ) async {
+    final uri = Uri.tryParse(url);
+    final source = uri == null ? null : lianlanMusicSource(uri);
+    if (source != null) {
+      final paused = _lianlanPausedUntil;
+      if (paused != null && DateTime.now().isBefore(paused)) {
+        _resolveHttp(id, null, {
+          'statusCode': _lianlanPauseStatus,
+          'headers': <String, String>{},
+          'body': _lianlanPauseBody,
+        });
+        return;
+      }
+      final cached = _noChannel[source];
+      if (cached != null) {
+        _resolveHttp(id, null, {
+          'statusCode': cached.statusCode,
+          'headers': <String, String>{},
+          'body': cached.body,
+        });
+        return;
+      }
+    }
     try {
       final method = (options['method'] ?? 'GET').toString().toUpperCase();
       final headers = <String, dynamic>{};
@@ -428,10 +483,41 @@ class _LxEngine {
         'body': parsedBody,
       };
       debugPrint('[LX] http ok ${resp.statusCode} $url');
+      if (source != null) {
+        _noteLianlanFailure(
+          source: source,
+          statusCode: resp.statusCode ?? 0,
+          raw: resp.data is String ? resp.data as String : '',
+          body: parsedBody,
+        );
+      }
       _resolveHttp(id, null, result);
     } catch (e) {
       debugPrint('[LX] http err $url -> $e');
       _resolveHttp(id, e.toString(), null);
+    }
+  }
+
+  void _noteLianlanFailure({
+    required String? source,
+    required int statusCode,
+    required String raw,
+    required Object? body,
+  }) {
+    if (source != null &&
+        !_noChannel.containsKey(source) &&
+        lianlanNoChannel(raw)) {
+      _noChannel[source] = (statusCode: statusCode, body: body);
+      debugPrint('[LX] 聆澜 $source 无可用通道，本会话不再请求');
+    }
+    if (statusCode == 429 &&
+        (_lianlanPausedUntil == null ||
+            DateTime.now().isAfter(_lianlanPausedUntil!))) {
+      final seconds = lianlanRateLimitSeconds(raw);
+      _lianlanPausedUntil = DateTime.now().add(Duration(seconds: seconds));
+      _lianlanPauseStatus = statusCode;
+      _lianlanPauseBody = body;
+      debugPrint('[LX] 聆澜限流，$seconds 秒内不再请求');
     }
   }
 

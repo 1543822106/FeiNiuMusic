@@ -142,11 +142,12 @@ class KuwoPlaybackService {
       }
       return null;
     }
-    final secure = url.startsWith('http://')
-        ? url.replaceFirst('http://', 'https://')
-        : url;
-    _cache[rid] = _Resolved(secure, DateTime.now());
-    return secure;
+    // 保留音源给的协议。酷我和第三方 CDN 很多只开 80 端口，把 http 改成
+    // https 后，mpv 的 mbedtls 握手会被对端直接关掉（-0x7280 CONN_EOF），
+    // 接着报 Failed to recognize file format。Android 已允许明文，
+    // kuwo.cn 在 iOS ATS 例外里；mpv 自己走 mbedtls，不经过系统明文限制。
+    _cache[rid] = _Resolved(url, DateTime.now());
+    return url;
   }
 
   /// 海棠酷我：302 重定向，地址在 Location 头；关掉跟随别把整首下进内存。

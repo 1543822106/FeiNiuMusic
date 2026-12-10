@@ -583,7 +583,9 @@ class FreeUnblockSources {
       );
       final location = res.headers.value('location');
       if (location == null || location.isEmpty) return null;
-      return _https(location);
+      // 不升 https：海棠 Location 经常是只提供 HTTP 的 CDN，升级后 mpv
+      // 握手被掐（CONN_EOF），整首被判成无法识别的格式。
+      return location;
     } on DioException {
       return null;
     }

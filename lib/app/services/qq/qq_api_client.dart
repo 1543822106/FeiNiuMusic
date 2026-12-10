@@ -149,6 +149,12 @@ class QQApiClient {
   // 搜索
   // ---------------------------------------------------------------------
 
+  /// 老搜索接口一旦回 HTTP 5xx，这一会话里就不要再碰它。
+  ///
+  /// 队列预取会给每首歌都搜一次。老接口整段挂掉时，每首歌都先白等一次 500
+  /// 再换 musicu，日志里就是几十行「老接口搜索失败」。记一次，后面直接走 musicu。
+  bool _legacySearchDown = false;
+
   /// 搜索歌曲。
   ///
   /// 主通道是 `search_for_qq_cp` 这条纯 GET 的老接口 —— 和榜单、歌单详情
@@ -157,12 +163,19 @@ class QQApiClient {
   Future<List<QQSong>> searchSongs(String keyword, {int limit = 30}) async {
     final query = keyword.trim();
     if (query.isEmpty) return const [];
-    try {
-      final songs = await _searchViaClient(query, limit: limit);
-      if (songs.isNotEmpty) return songs;
-      debugPrint('[QQ] 老接口搜索为空，换 musicu 再试');
-    } on QQApiException catch (e) {
-      debugPrint('[QQ] 老接口搜索失败：${e.message}，换 musicu 再试');
+    if (!_legacySearchDown) {
+      try {
+        final songs = await _searchViaClient(query, limit: limit);
+        if (songs.isNotEmpty) return songs;
+        debugPrint('[QQ] 老接口搜索为空，换 musicu 再试');
+      } on QQApiException catch (e) {
+        if (e.code != null && e.code! >= 500) {
+          _legacySearchDown = true;
+          debugPrint('[QQ] 老接口 ${e.message}，本会话改走 musicu');
+        } else {
+          debugPrint('[QQ] 老接口搜索失败：${e.message}，换 musicu 再试');
+        }
+      }
     }
     return _searchViaMusicu(query, limit: limit);
   }

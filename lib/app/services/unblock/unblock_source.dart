@@ -97,12 +97,24 @@ class UnblockSourceService {
       'unblock.source.lianlanKeysRevision';
 
   /// 聆澜密钥。设置页不展示、也不能改，启动时盖过存档里的旧密钥。
+  /// QQ / 酷狗 / 咪咕仍用这组。下面那五把卡密不支持这三家。
   static const List<String> builtInLianlanKeys = [
     'CERU_KEY-10B7E291-1581-4225-B0FF-8F384DDE265F',
     'CERU_KEY-D8EDAD40-5298-4F07-8477-C38A4E72A41D',
   ];
+
+  /// 只覆盖网易云和酷我的聆澜卡密。实测 QQ、酷狗回 403，咪咕放行但没有链。
+  static const List<String> builtInWyKwLianlanKeys = [
+    'CERU_KEY-bfe5b87e0153d623e40223f96326aec37123324bb169b57c',
+    'CERU_KEY-1c86a130719806675711475888cdc58646e0135d9d9bcde8',
+    'CERU_KEY-54d52bcc526ac6cf3d84988cee8be5ad25ea3dc0d45a82e9',
+    'CERU_KEY-cbca5d9f42791a7f3fcaec7db1865ca3a0f58760aebdb25d',
+    'CERU_KEY-63a86d8a95c0130966be420c807a759a6f88c0b1ddc6b0c8',
+  ];
   static const int _lianlanKeysRevision = 1;
   static const String _prefsPreferredKey = 'unblock.source.preferredKeyIndex';
+  static const String _prefsPreferredWyKwKey =
+      'unblock.source.preferredWyKwKeyIndex';
   static const String _prefsPreferLxKey = 'unblock.source.preferLx';
 
   final ValueNotifier<UnblockSourceConfig> config = ValueNotifier(
@@ -111,6 +123,9 @@ class UnblockSourceService {
 
   /// 最近一次命中的密钥下标，下次从它开始试。
   int _preferredKeyIndex = 0;
+
+  /// 网易云 / 酷我那组卡密自己的命中下标，不和 QQ 那组混用。
+  int _preferredWyKwKeyIndex = 0;
 
   /// 被限流到这个时刻之前，别再打聆澜了。
   ///
@@ -285,6 +300,7 @@ class UnblockSourceService {
     try {
       final prefs = await SharedPreferences.getInstance();
       _preferredKeyIndex = prefs.getInt(_prefsPreferredKey) ?? 0;
+      _preferredWyKwKeyIndex = prefs.getInt(_prefsPreferredWyKwKey) ?? 0;
       freeFallbackEnabled.value = prefs.getBool(_prefsFreeKey) ?? true;
       preferLxEnabled.value = prefs.getBool(_prefsPreferLxKey) ?? false;
       cellularDowngradeEnabled.value =
@@ -344,12 +360,20 @@ class UnblockSourceService {
     } catch (_) {}
   }
 
-  Future<void> _rememberKey(int index) async {
-    if (_preferredKeyIndex == index) return;
-    _preferredKeyIndex = index;
+  Future<void> _rememberKey(int index, {required bool wyKw}) async {
+    if (wyKw) {
+      if (_preferredWyKwKeyIndex == index) return;
+      _preferredWyKwKeyIndex = index;
+    } else {
+      if (_preferredKeyIndex == index) return;
+      _preferredKeyIndex = index;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(_prefsPreferredKey, index);
+      await prefs.setInt(
+        wyKw ? _prefsPreferredWyKwKey : _prefsPreferredKey,
+        index,
+      );
     } catch (_) {}
   }
 
@@ -708,16 +732,21 @@ class UnblockSourceService {
     String platform,
     String songId,
   ) async {
-    final keys = cfg.apiKeys;
+    // 新的五把卡密只有网易云和酷我能出链，QQ / 酷狗会 403。
+    // 这两家专用这组，其它平台继续用原来的两把。
+    final wyKw = platform == 'wy' || platform == 'kw';
+    final keys = wyKw ? builtInWyKwLianlanKeys : cfg.apiKeys;
+    if (keys.isEmpty) return null;
+    final start = wyKw ? _preferredWyKwKeyIndex : _preferredKeyIndex;
     for (var offset = 0; offset < keys.length; offset++) {
-      final index = (_preferredKeyIndex + offset) % keys.length;
+      final index = (start + offset) % keys.length;
       final url = await _requestOnce(
         platform: platform,
         songId: songId,
         apiKey: keys[index],
       );
       if (url != null) {
-        await _rememberKey(index);
+        await _rememberKey(index, wyKw: wyKw);
         return url;
       }
     }
