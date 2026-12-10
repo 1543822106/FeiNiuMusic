@@ -30,6 +30,26 @@ int lianlanRateLimitSeconds(String body) {
   return parsed;
 }
 
+/// 脚本打到的这个主机是暂时别再问了，还是只是这一首失败。
+///
+/// 域名解析失败是主机没了，再问多少首都一样。超时和连不上多半也是这台机器
+/// 现在不可用。普通 4xx/5xx 不在这里，那些经常是某一首歌没有。
+@visibleForTesting
+String? lxHostFailureKind(String message) {
+  final text = message.toLowerCase();
+  if (text.contains('failed host lookup') ||
+      text.contains('nodename nor servname') ||
+      text.contains('no address associated')) {
+    return 'dns';
+  }
+  if (text.contains('receive timeout') ||
+      text.contains('connection timeout') ||
+      text.contains('connect timeout')) {
+    return 'timeout';
+  }
+  return null;
+}
+
 /// 单个 LX（洛雪）脚本音源的句柄。
 ///
 /// **所有脚本共用一个 JS 运行时**（见 [_LxEngine]），本类只是按 scriptId 的轻量
@@ -141,6 +161,10 @@ class _LxEngine {
   DateTime? _lianlanPausedUntil;
   int _lianlanPauseStatus = 429;
   Object? _lianlanPauseBody;
+
+  /// 主机级别的熔断。域名解析失败、反复超时、429 都记在这里。
+  /// 脚本一首歌会并行打十几个后端，死站不记住的话整队歌都在刷同一条失败。
+  final Map<String, DateTime> _hostDownUntil = {};
 
   /// 取址串行闸：两级队列，前台（正在点的歌、测试脚本）永远排在后台预取前面。
   /// 引擎仍然一次只跑一个取址。
@@ -416,6 +440,11 @@ class _LxEngine {
   ) async {
     final uri = Uri.tryParse(url);
     final source = uri == null ? null : lianlanMusicSource(uri);
+    final host = uri?.host ?? '';
+    if (host.isNotEmpty && _hostIsDown(host)) {
+      _resolveHttp(id, 'skip $host', null, quiet: true);
+      return;
+    }
     if (source != null) {
       final paused = _lianlanPausedUntil;
       if (paused != null && DateTime.now().isBefore(paused)) {
@@ -483,6 +512,14 @@ class _LxEngine {
         'body': parsedBody,
       };
       debugPrint('[LX] http ok ${resp.statusCode} $url');
+      if (host.isNotEmpty && (resp.statusCode ?? 0) == 429) {
+        final raw = resp.data is String ? resp.data as String : '';
+        _markHostDown(
+          host,
+          Duration(seconds: lianlanRateLimitSeconds(raw)),
+          '限流',
+        );
+      }
       if (source != null) {
         _noteLianlanFailure(
           source: source,
@@ -493,9 +530,34 @@ class _LxEngine {
       }
       _resolveHttp(id, null, result);
     } catch (e) {
-      debugPrint('[LX] http err $url -> $e');
+      final kind = lxHostFailureKind(e.toString());
+      if (host.isNotEmpty && kind == 'dns') {
+        _markHostDown(host, const Duration(minutes: 30), '域名解析失败');
+      } else if (host.isNotEmpty && kind == 'timeout') {
+        _markHostDown(host, const Duration(minutes: 2), '超时');
+      } else {
+        debugPrint('[LX] http err $url -> $e');
+      }
       _resolveHttp(id, e.toString(), null);
     }
+  }
+
+  bool _hostIsDown(String host) {
+    final until = _hostDownUntil[host];
+    if (until == null) return false;
+    if (DateTime.now().isBefore(until)) return true;
+    _hostDownUntil.remove(host);
+    return false;
+  }
+
+  void _markHostDown(String host, Duration duration, String reason) {
+    final until = _hostDownUntil[host];
+    if (until != null && DateTime.now().isBefore(until)) return;
+    _hostDownUntil[host] = DateTime.now().add(duration);
+    final wait = duration.inMinutes >= 1
+        ? '${duration.inMinutes} 分钟'
+        : '${duration.inSeconds} 秒';
+    debugPrint('[LX] $host $reason，$wait内不再请求');
   }
 
   void _noteLianlanFailure({
@@ -521,13 +583,20 @@ class _LxEngine {
     }
   }
 
-  void _resolveHttp(dynamic id, String? err, Object? result) {
+  void _resolveHttp(
+    dynamic id,
+    String? err,
+    Object? result, {
+    bool quiet = false,
+  }) {
     final errJson = err == null ? 'null' : jsonEncode(err);
     final resJson = result == null ? 'null' : jsonEncode(result);
     try {
       _rt.evaluate('globalThis.__lxHttpResolve($id, $errJson, $resJson);');
       _drain();
-      debugPrint('[LX] http resolve 回灌 id=$id err=${err != null}');
+      if (!quiet) {
+        debugPrint('[LX] http resolve 回灌 id=$id err=${err != null}');
+      }
     } catch (e) {
       debugPrint('[LX] HTTP 回灌失败：$e');
     }

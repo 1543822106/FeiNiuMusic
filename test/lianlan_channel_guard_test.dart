@@ -30,4 +30,22 @@ void main() {
     );
     expect(lianlanRateLimitSeconds('too many'), 60);
   });
+
+  test('域名解析失败和超时要熔断，普通业务错误不要', () {
+    expect(
+      lxHostFailureKind(
+        "SocketException: Failed host lookup: 'yy.zddyr.top' "
+        '(OS Error: nodename nor servname provided, or not known, errno = 8)',
+      ),
+      'dns',
+    );
+    expect(
+      lxHostFailureKind(
+        'DioException [receive timeout]: The request took longer than 0:00:04.500000',
+      ),
+      'timeout',
+    );
+    expect(lxHostFailureKind('HTTP 403 Forbidden'), isNull);
+    expect(lxHostFailureKind('no channel available'), isNull);
+  });
 }
