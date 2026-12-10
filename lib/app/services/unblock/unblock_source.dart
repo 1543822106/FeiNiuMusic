@@ -538,7 +538,13 @@ class UnblockSourceService {
     if (ikunAvailable) fallback.add(('爱酷', tryIkun));
     if (lianlanOk) fallback.add(('聆澜', tryLianlan));
 
-    final (url, label) = await _preferOwn(own, fallback);
+    // 正在播的这一首：同一平台的源一起抢，谁先拿到用谁。
+    // 预取：按顺序问，拿到地址就停，不去把每个平台都打一遍。
+    final (url, label) = await _preferOwn(
+      own,
+      fallback,
+      raceOwn: !background,
+    );
     if (url != null) {
       _lastSourceLabel = label;
       debugPrint('[Unblock] 命中 $platform/$songId（$label）');
@@ -547,12 +553,17 @@ class UnblockSourceService {
     return null;
   }
 
-  /// 自家先按顺序问。有地址就停，没有再按顺序问兜底。
+  /// 自家先问。
+  ///
+  /// [raceOwn] 为真（正在起播的这一首）时，同一平台的源并行，谁先给出地址
+  /// 就用谁，并且**不再启动**后面的跨平台兜底。
+  /// 预取时 [raceOwn] 为假：一家一家问，前一家有地址就让后面的休息。
   Future<(String?, String)> _preferOwn(
     List<(String, Future<String?> Function())> own,
-    List<(String, Future<String?> Function())> fallback,
-  ) async {
-    final ownResult = await _firstLazy(own);
+    List<(String, Future<String?> Function())> fallback, {
+    required bool raceOwn,
+  }) async {
+    final ownResult = raceOwn ? await _firstRace(own) : await _firstLazy(own);
     if (ownResult.$1 != null) return ownResult;
     return _firstLazy(fallback);
   }
@@ -566,6 +577,28 @@ class UnblockSourceService {
       if (value != null && value.isNotEmpty) return (value, label);
     }
     return (null, '');
+  }
+
+  /// 同一层一起发，第一个非空地址立刻返回。失败的那些还在飞，但下一层不会再开。
+  static Future<(String?, String)> _firstRace(
+    List<(String, Future<String?> Function())> items,
+  ) {
+    if (items.isEmpty) return Future.value((null, ''));
+    final completer = Completer<(String?, String)>();
+    var remaining = items.length;
+    for (final (label, fetch) in items) {
+      unawaited(() async {
+        final value = await guardNull(fetch);
+        if (completer.isCompleted) return;
+        if (value != null && value.isNotEmpty) {
+          completer.complete((value, label));
+          return;
+        }
+        remaining--;
+        if (remaining == 0) completer.complete((null, ''));
+      }());
+    }
+    return completer.future;
   }
 
   /// 聚合脚本里收进来的四条直链：网易/酷狗走海棠，QQ 走巡回寺，咪咕走溯音。
