@@ -48,4 +48,23 @@ void main() {
     expect(lxHostFailureKind('HTTP 403 Forbidden'), isNull);
     expect(lxHostFailureKind('no channel available'), isNull);
   });
+
+  test('星海旧域名换成 yy.kxwa.top', () {
+    expect(
+      lxRewriteXinghaiHost(
+        'https://yy.zddyr.top/lx/api/?source=kg&songmid=1&quality=320k',
+      ),
+      'https://yy.kxwa.top/lx/api/?source=kg&songmid=1&quality=320k',
+    );
+    expect(
+      lxRewriteXinghaiHost(
+        'https://yy1.zddyr.top/lx/api/?source=kg&quality=128k',
+      ),
+      'https://yy.kxwa.top/lx/api/?source=kg&quality=128k',
+    );
+    expect(
+      lxRewriteXinghaiHost('https://mcp.nianxinxz.com/share/ceshi/kg.php'),
+      'https://mcp.nianxinxz.com/share/ceshi/kg.php',
+    );
+  });
 }

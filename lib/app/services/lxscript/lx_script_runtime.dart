@@ -30,10 +30,7 @@ int lianlanRateLimitSeconds(String body) {
   return parsed;
 }
 
-/// 脚本打到的这个主机是暂时别再问了，还是只是这一首失败。
-///
-/// 域名解析失败是主机没了，再问多少首都一样。超时和连不上多半也是这台机器
-/// 现在不可用。普通 4xx/5xx 不在这里，那些经常是某一首歌没有。
+/// 域名解析失败和超时要熔断，普通业务错误不要。
 @visibleForTesting
 String? lxHostFailureKind(String message) {
   final text = message.toLowerCase();
@@ -48,6 +45,16 @@ String? lxHostFailureKind(String message) {
     return 'timeout';
   }
   return null;
+}
+
+/// 星海旧域名 `yy.zddyr.top` / `yy1.zddyr.top` 已经解析不了。
+/// 聚合脚本里写死了这两个主机，请求发出去之前换成还能用的 `yy.kxwa.top`。
+@visibleForTesting
+String lxRewriteXinghaiHost(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return url;
+  if (uri.host != 'yy.zddyr.top' && uri.host != 'yy1.zddyr.top') return url;
+  return uri.replace(host: 'yy.kxwa.top').toString();
 }
 
 /// 单个 LX（洛雪）脚本音源的句柄。
@@ -438,6 +445,7 @@ class _LxEngine {
     String url,
     Map<String, dynamic> options,
   ) async {
+    url = lxRewriteXinghaiHost(url);
     final uri = Uri.tryParse(url);
     final source = uri == null ? null : lianlanMusicSource(uri);
     final host = uri?.host ?? '';
